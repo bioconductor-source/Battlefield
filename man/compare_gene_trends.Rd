@@ -13,7 +13,10 @@ compare_gene_trends(
   trajectory_ids = NULL,
   min_detected = 0.1,
   span = 0.8,
-  fdr_cutoff = 0.05
+  fdr_cutoff = 0.05,
+  n_background = 1000,
+  n_cores = 4,
+  BPPARAM = NULL
 )
 }
 \arguments{
@@ -36,15 +39,26 @@ used if `NULL`.}
 \item{span}{Fraction of spots used by the local smoother, in (0, 1].}
 
 \item{fdr_cutoff}{FDR threshold used for `trend`.}
+
+\item{n_background}{Number of other genes drawn at random and added to the
+Benjamini-Hochberg adjustment (see Details). `0` adjusts over `genes`
+only. Call [set.seed()] beforehand for reproducible FDR.}
+
+\item{n_cores}{Number of cores used to fit the models, on blocks of genes
+(forked processes, or sockets on Windows). `1` runs serially.}
+
+\item{BPPARAM}{Optional [BiocParallel::BiocParallelParam] object. If given,
+it is used instead of `n_cores`.}
 }
 \value{
 A data.frame with one row per gene: the reference first, then the
   tested genes by increasing slope, then the genes that could not be tested
-  (statistics are `NA`), with columns `gene`, `slope`, `r_curve`, `fdr_down`,
-  `fdr_up`, `trend` and `status`. `status` is "reference", "tested", "not
+  (statistics are `NA`), with columns `gene`, `slope`, `r_curve`, `p_down`,
+  `p_up`, `fdr_down`, `fdr_up`, `trend` and `status`. `status` is "reference", "tested", "not
   found",
   "duplicated", "missing values" or "too sparse or constant". Smoothed
-  profiles, for plotting, are in `attr(result, "curves")`.
+  profiles, for plotting, are in `attr(result, "curves")`, and the
+  background genes in `attr(result, "background")`.
 }
 \description{
 Tests whether genes decrease or increase along trajectories already stored
@@ -58,7 +72,17 @@ the trajectory (`pos_on_seg` from 0 to 1). It comes from a generalized least
 squares model adjusted for the trajectory line. Residuals of neighbouring
 spots are allowed to be correlated (exponential covariance on the spatial
 coordinates, plus a nugget), with parameters chosen per gene by REML.
-P-values are one-sided and adjusted by Benjamini-Hochberg over tested genes.
+P-values are one-sided (`p_down`, `p_up`) and adjusted by
+Benjamini-Hochberg (`fdr_down`, `fdr_up`).
+The adjustment depends on the genes it includes: with a short list, adding
+or removing a gene changes the FDR of the others. To make it less dependent
+on the list, `n_background` genes are drawn at random among the other genes
+that pass the same filters (one row, no missing value, not constant,
+detected in at least `min_detected` of the spots). They are fitted and
+included in the adjustment, but not returned; their names are in
+`attr(result, "background")`. If fewer genes are eligible, all are used.
+The FDR then depend on the draw: set a seed and report it. Raw p-values are
+returned so that the adjustment can be redone over another set of genes.
 Smoothed profiles pool the spots of all lines. `r_curve` is the Pearson
 correlation of each profile with that of the reference; it is descriptive
 and has no p-value.
@@ -97,7 +121,8 @@ toy <- SpatialExperiment::SpatialExperiment(
 )
 toy <- add_trajectories_to_spe(toy, trajectory = trajs)
 
+# Only four genes here: no background gene can be drawn
 compare_gene_trends(toy, genes = c("DOWN", "UP", "FLAT"),
-  reference = "REF")
+  reference = "REF", n_cores = 1)
 
 }

@@ -46,6 +46,35 @@
         p_up = pt(t_stat, dof, lower.tail = FALSE))
 }
 
+# .trend_gls() on blocks of rows, one per worker of BPPARAM
+.trend_gls_par <- function(Y, pos, line, coords, BPPARAM) {
+    n <- min(BiocParallel::bpnworkers(BPPARAM), nrow(Y))
+    if (n <= 1L) return(.trend_gls(Y, pos, line, coords))
+    blocks <- split(seq_len(nrow(Y)), cut(seq_len(nrow(Y)), n, labels = FALSE))
+    fits <- BiocParallel::bplapply(blocks, function(i, Y, pos, line, coords) {
+        .trend_gls(Y[i, , drop = FALSE], pos, line, coords)
+    }, Y = Y, pos = pos, line = line, coords = coords, BPPARAM = BPPARAM)
+    lapply(c(slope = "slope", p_down = "p_down", p_up = "p_up"),
+        function(k) unlist(lapply(fits, `[[`, k), use.names = FALSE))
+}
+
+# Genes eligible as background: one row, finite, not constant and detected in
+# at least min_detected of the trajectory spots. Read by blocks of rows, so
+# that sparse or delayed assays are never fully densified.
+.trend_background_pool <- function(spe, assay_name, keep, row_genes, exclude,
+    min_detected) {
+    ok <- !is.na(row_genes) & !(row_genes %in% exclude) &
+        !(row_genes %in% row_genes[duplicated(row_genes)])
+    rows <- which(ok)
+    eligible <- logical(length(rows))
+    for (b in split(seq_along(rows), ceiling(seq_along(rows) / 2000))) {
+        x <- as.matrix(assay(spe, assay_name)[rows[b], keep, drop = FALSE])
+        eligible[b] <- rowSums(!is.finite(x)) == 0 &
+            rowSums(x != x[, 1]) > 0 & rowMeans(x > 0) >= min_detected
+    }
+    rows[eligible]
+}
+
 #' Compare gene trends along a fixed trajectory
 #'
 #' Tests whether genes decrease or increase along trajectories already stored
@@ -64,6 +93,13 @@
 #' @param min_detected Minimal fraction of trajectory spots expressing a gene.
 #' @param span Fraction of spots used by the local smoother, in (0, 1].
 #' @param fdr_cutoff FDR threshold used for `trend`.
+#' @param n_background Number of other genes drawn at random and added to the
+#'   Benjamini-Hochberg adjustment (see Details). `0` adjusts over `genes`
+#'   only. Call [set.seed()] beforehand for reproducible FDR.
+#' @param n_cores Number of cores used to fit the models, on blocks of genes
+#'   (forked processes, or sockets on Windows). `1` runs serially.
+#' @param BPPARAM Optional [BiocParallel::BiocParallelParam] object. If given,
+#'   it is used instead of `n_cores`.
 #'
 #' @details
 #' `slope` is the estimated change in expression from the start to the end of
@@ -71,7 +107,17 @@
 #' squares model adjusted for the trajectory line. Residuals of neighbouring
 #' spots are allowed to be correlated (exponential covariance on the spatial
 #' coordinates, plus a nugget), with parameters chosen per gene by REML.
-#' P-values are one-sided and adjusted by Benjamini-Hochberg over tested genes.
+#' P-values are one-sided (`p_down`, `p_up`) and adjusted by
+#' Benjamini-Hochberg (`fdr_down`, `fdr_up`).
+#' The adjustment depends on the genes it includes: with a short list, adding
+#' or removing a gene changes the FDR of the others. To make it less dependent
+#' on the list, `n_background` genes are drawn at random among the other genes
+#' that pass the same filters (one row, no missing value, not constant,
+#' detected in at least `min_detected` of the spots). They are fitted and
+#' included in the adjustment, but not returned; their names are in
+#' `attr(result, "background")`. If fewer genes are eligible, all are used.
+#' The FDR then depend on the draw: set a seed and report it. Raw p-values are
+#' returned so that the adjustment can be redone over another set of genes.
 #' Smoothed profiles pool the spots of all lines. `r_curve` is the Pearson
 #' correlation of each profile with that of the reference; it is descriptive
 #' and has no p-value.
@@ -83,11 +129,12 @@
 #'
 #' @return A data.frame with one row per gene: the reference first, then the
 #'   tested genes by increasing slope, then the genes that could not be tested
-#'   (statistics are `NA`), with columns `gene`, `slope`, `r_curve`, `fdr_down`,
-#'   `fdr_up`, `trend` and `status`. `status` is "reference", "tested", "not
+#'   (statistics are `NA`), with columns `gene`, `slope`, `r_curve`, `p_down`,
+#'   `p_up`, `fdr_down`, `fdr_up`, `trend` and `status`. `status` is "reference", "tested", "not
 #'   found",
 #'   "duplicated", "missing values" or "too sparse or constant". Smoothed
-#'   profiles, for plotting, are in `attr(result, "curves")`.
+#'   profiles, for plotting, are in `attr(result, "curves")`, and the
+#'   background genes in `attr(result, "background")`.
 #'
 #' @examples
 #' data("visiumHD_16um_simulated_spe", package = "Battlefield")
@@ -118,17 +165,23 @@
 #' )
 #' toy <- add_trajectories_to_spe(toy, trajectory = trajs)
 #'
+#' # Only four genes here: no background gene can be drawn
 #' compare_gene_trends(toy, genes = c("DOWN", "UP", "FLAT"),
-#'   reference = "REF")
+#'   reference = "REF", n_cores = 1)
 #'
 #' @importFrom SummarizedExperiment assay colData rowData
 #' @importFrom stats cor dist model.matrix p.adjust pt
 #' @export
 compare_gene_trends <- function(spe, genes, reference,
     assay_name = "logcounts", feature_names = NULL, trajectory_ids = NULL,
-    min_detected = 0.1, span = 0.8, fdr_cutoff = 0.05) {
+    min_detected = 0.1, span = 0.8, fdr_cutoff = 0.05, n_background = 1000,
+    n_cores = 4, BPPARAM = NULL) {
     stopifnot(is(spe, "SpatialExperiment"), is.character(genes),
-        length(reference) == 1L, span > 0, span <= 1)
+        length(reference) == 1L, span > 0, span <= 1,
+        length(n_background) == 1L, n_background >= 0,
+        length(n_cores) == 1L, n_cores >= 1)
+    if (is.null(BPPARAM)) BPPARAM <- .make_bpparam(n_cores)
+    stopifnot(is(BPPARAM, "BiocParallelParam"))
 
     # Trajectory spots
     cd <- colData(spe)
@@ -176,17 +229,37 @@ compare_gene_trends <- function(spe, genes, reference,
     if (length(kept) < 2L) stop("No testable gene.")
     Y <- Y[kept, , drop = FALSE]
 
-    # Slopes and smoothed profiles
-    fit <- .trend_gls(Y, pos, line,
-        SpatialExperiment::spatialCoords(spe)[keep, , drop = FALSE])
+    # Background genes, drawn at random among the eligible other genes
+    background <- character(0)
+    if (n_background > 0) {
+        pool <- .trend_background_pool(spe, assay_name, keep, row_genes,
+            genes, min_detected)
+        if (length(pool) > n_background) {
+            pool <- pool[sort(sample.int(length(pool), n_background))]
+        }
+        background <- row_genes[pool]
+        Yb <- as.matrix(assay(spe, assay_name)[pool, keep, drop = FALSE])
+        rownames(Yb) <- background
+        Y_fit <- rbind(Y, Yb)
+    } else {
+        Y_fit <- Y
+    }
+
+    # Slopes and smoothed profiles (not for the background)
+    fit <- .trend_gls_par(Y_fit, pos, line,
+        SpatialExperiment::spatialCoords(spe)[keep, , drop = FALSE], BPPARAM)
     grid <- seq(min(pos), max(pos), length.out = 40)
     curve <- tcrossprod(.trend_smoother(pos, grid, span), Y)
 
-    # The reference is not tested: its p-values are left out of the adjustment
-    tested <- data.frame(gene = kept, slope = fit$slope,
+    # The reference is not tested: its p-values are left out of the
+    # adjustment; the background genes are in it but not returned
+    own <- seq_along(kept)
+    tested <- data.frame(gene = kept, slope = fit$slope[own],
         r_curve = drop(cor(curve, curve[, 1])),
-        fdr_down = p.adjust(replace(fit$p_down, 1, NA), "BH"),
-        fdr_up = p.adjust(replace(fit$p_up, 1, NA), "BH"))
+        p_down = replace(fit$p_down[own], 1, NA),
+        p_up = replace(fit$p_up[own], 1, NA),
+        fdr_down = p.adjust(replace(fit$p_down, 1, NA), "BH")[own],
+        fdr_up = p.adjust(replace(fit$p_up, 1, NA), "BH")[own])
     tested$trend <- ifelse(tested$fdr_down < fdr_cutoff, "dec",
         ifelse(tested$fdr_up < fdr_cutoff, "inc", "unknown"))
     tested$trend[1] <- "ref"
@@ -199,5 +272,6 @@ compare_gene_trends <- function(spe, genes, reference,
     attr(res, "curves") <- data.frame(gene = rep(kept, each = length(grid)),
         position = rep(grid, length(kept)),
         mean = as.vector(curve))
+    attr(res, "background") <- background
     res
 }

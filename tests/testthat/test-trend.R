@@ -17,10 +17,12 @@ test_that("compare_gene_trends recovers direction and reports bad genes", {
         RARE = c(1, rep(0, 119)), GAP = c(NA, sim(0)[-1]), DUP = sim(0),
         DUP = sim(0))
     genes <- c("FLAT", "UP", "DOWN", "RARE", "NOPE", "GAP", "DUP")
-    res <- compare_gene_trends(trend_spe(m, pos, line), genes, "REF")
+    res <- compare_gene_trends(trend_spe(m, pos, line), genes, "REF",
+        n_cores = 1)
 
-    expect_equal(colnames(res), c("gene", "slope", "r_curve", "fdr_down",
-        "fdr_up", "trend", "status"))
+    expect_equal(colnames(res), c("gene", "slope", "r_curve", "p_down",
+        "p_up", "fdr_down", "fdr_up", "trend", "status"))
+    expect_length(attr(res, "background"), 0)
     expect_equal(res$gene,
         c("REF", "DOWN", "FLAT", "UP", "RARE", "NOPE", "GAP", "DUP"))
     expect_equal(res$trend, c("ref", "dec", "unknown", "inc", rep(NA, 4)))
@@ -52,7 +54,7 @@ test_that("compare_gene_trends supports one line and tied positions", {
     tied <- c(rep(0, 25), seq(0, 1, length.out = 10), rep(1, 25))
     spe <- trend_spe(rbind(REF = sim(-2, tied), DOWN = sim(-2, tied)), tied,
         rep("main", 60))
-    res <- compare_gene_trends(spe, "DOWN", "REF")
+    res <- compare_gene_trends(spe, "DOWN", "REF", n_cores = 1)
     expect_true(all(is.finite(res$slope)) && all(is.finite(res$r_curve)))
 })
 
@@ -70,4 +72,51 @@ test_that("trend GLS agrees with least squares on independent noise", {
     ols <- apply(Y, 1, function(y) coef(lm(y ~ line + pos))[["pos"]])
     expect_gt(cor(fit$slope, ols), 0.95)
     expect_lt(mean(fit$p_down < 0.05), 0.1)
+})
+
+test_that("compare_gene_trends draws background genes for the adjustment", {
+    set.seed(1)
+    bg <- t(replicate(30, sim(0)))
+    rownames(bg) <- paste0("BG", seq_len(30))
+    m <- rbind(REF = sim(-2), DOWN = sim(-1.5), UP = sim(1.5), bg,
+        ZERO = rep(0, 120), DUP = sim(0), DUP = sim(0))
+    spe <- trend_spe(m, pos, line)
+
+    set.seed(2)
+    a <- compare_gene_trends(spe, c("DOWN", "UP"), "REF", n_background = 10,
+        n_cores = 1)
+    set.seed(2)
+    b <- compare_gene_trends(spe, c("DOWN", "UP"), "REF", n_background = 10,
+        n_cores = 1)
+    expect_identical(a, b)
+    expect_length(attr(a, "background"), 10)
+    expect_true(all(attr(a, "background") %in% rownames(bg)))
+    expect_equal(a$gene, c("REF", "DOWN", "UP"))
+
+    # All eligible genes when fewer than asked; never ZERO, DUP or the list
+    all_bg <- compare_gene_trends(spe, c("DOWN", "UP"), "REF",
+        n_background = 1000, n_cores = 1)
+    expect_setequal(attr(all_bg, "background"), rownames(bg))
+
+    # Raw p-values do not depend on the background; the FDR do
+    none <- compare_gene_trends(spe, c("DOWN", "UP"), "REF", n_background = 0,
+        n_cores = 1)
+    expect_equal(none$p_down, all_bg$p_down)
+    expect_equal(none$fdr_down, p.adjust(none$p_down, "BH"))
+    expect_false(isTRUE(all.equal(none$fdr_up, all_bg$fdr_up)))
+})
+
+test_that("compare_gene_trends gives the same result in parallel", {
+    skip_on_os("windows")
+    set.seed(1)
+    bg <- t(replicate(12, sim(0)))
+    rownames(bg) <- paste0("BG", seq_len(12))
+    spe <- trend_spe(rbind(REF = sim(-2), DOWN = sim(-1.5), UP = sim(1.5), bg),
+        pos, line)
+    serial <- compare_gene_trends(spe, c("DOWN", "UP"), "REF",
+        n_background = 0, n_cores = 1)
+    par <- compare_gene_trends(spe, c("DOWN", "UP"), "REF",
+        n_background = 0, n_cores = 2)
+    expect_equal(serial, par)
+    expect_error(compare_gene_trends(spe, "DOWN", "REF", n_cores = 0))
 })

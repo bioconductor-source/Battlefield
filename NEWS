@@ -1,3 +1,10 @@
+Changes in version 1.3.2 (2026-11)
++  Add find_gene_bumps(): find genes whose expression rises then falls along a trajectory stored by add_trajectories_to_spe(), with the peak inside the trajectory. On each line, a Gaussian is compared with a straight line (F test and AIC); p-values are combined over the lines with Fisher's method and adjusted by Benjamini-Hochberg.
++  compare_gene_trends(): new argument n_background (default 1000). Genes drawn at random among the other detected genes are added to the Benjamini-Hochberg adjustment, so that the FDR depend less on the genes passed; their names are in attr(result, "background"). Call set.seed() for reproducible FDR. Use n_background = 0 for the previous behaviour.
++  compare_gene_trends(): new columns p_down and p_up (raw one-sided p-values), to redo the adjustment over another set of genes.
++  compare_gene_trends(): models are fitted in parallel, on n_cores cores (default 4), or with a BiocParallel BPPARAM object. New dependency: BiocParallel.
++  Remove SpatialExperimentIO from Suggests (never used).
+
 Changes in version 1.3.1 (2026-11)
 +  Add compare_gene_trends(): test whether genes decrease or increase along a trajectory stored by add_trajectories_to_spe(), using generalized least squares with spatially correlated residuals, and compare their smoothed profile with that of a reference gene.
 +  Add view_spots(): interactive viewer (plotly) to pick spots on the slide image, uncoloured or coloured by a colData column, and retrieve their identifiers and coordinates.

@@ -2,7 +2,7 @@ Package: Battlefield
 Type: Package
 Title: Swiss-army toolkit for selecting niche fronts and invasive margins  
   in spatial transcriptomics data 
-Version: 1.3.1
+Version: 1.3.2
 Authors@R: c(
     person("Jean-Philippe","Villemin",email="jpvillemin@gmail.com",role=c("aut", "cre"),
     comment = c(ORCID = "0000-0002-1838-5880")),
@@ -26,6 +26,7 @@ Depends: R (>= 4.6)
 biocViews: Sequencing, Software, Transcriptomics,  Spatial
 Imports:
     stats,
+    BiocParallel,
     RANN,
     dplyr,
     SummarizedExperiment,
@@ -38,7 +39,6 @@ Suggests:
     markdown,
     rmarkdown,
     SpatialExperiment,
-    SpatialExperimentIO,
     VisiumIO,
     ggplot2,
     pheatmap,
